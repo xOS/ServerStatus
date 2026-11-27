@@ -3510,7 +3510,7 @@ i.fl-tux {
     gap: 6px;
     overflow-x: auto;
     margin: 0 -10px;
-    padding: 8px 10px 2px;
+    padding: 5px 10px;
     scroll-snap-type: x proximity;
     scrollbar-width: none;
   }
