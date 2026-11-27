@@ -1347,13 +1347,10 @@ i.fl-tux {
 
 .admin-nav a:hover,
 .admin-nav a.active {
+  border-radius: 999px;
   color: rgba(0, 0, 0, 0.88);
   background: rgba(255, 255, 255, 0.82);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
-}
-
-.admin-nav a:hover {
-  border-radius: 999px;
 }
 
 .admin-main {
