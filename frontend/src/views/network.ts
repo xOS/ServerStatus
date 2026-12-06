@@ -121,11 +121,11 @@ const NETWORK_CONFIG_REFRESH_MS = 10_000
 const INVALID_LATENCY_VALUES = [0, 450]
 const NETWORK_COLORS = [
   '#03a9f4',
-  '#4caf50',
+  '#00c951',
   '#ff8840',
   '#9c27b0',
   '#ff5722',
-  '#2185d0',
+  '#795548',
   '#e91e63',
   '#00b5ad',
   '#b5cc18',

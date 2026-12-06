@@ -16,7 +16,7 @@
   --front-shell-gutter: 28px;
   --front-shell-width: min(var(--front-shell-max), calc(100% - var(--front-shell-gutter)));
   --blue: #03a9f4;
-  --green: #4caf50;
+  --green: #00c951;
   --orange: #f2711c;
   --warning: #ff9800;
   --red: #f44336;
@@ -265,7 +265,7 @@ button {
 }
 
 .nav-link[data-route="network"] .svg-icon {
-  color: #f88400;
+  color: var(--warning);
 }
 
 .nav-link[data-route="home"] .svg-icon {
@@ -502,7 +502,7 @@ button {
 }
 
 .custom-tab[data-tag="online"] .server-count-badge {
-  background-color: #4caf50;
+  background-color: var(--green);
 }
 
 .custom-tab[data-tag="offline"] .server-count-badge {
@@ -671,7 +671,7 @@ i.fl-redhat {
 i.fl-fedora,
 i.fl-archlinux,
 i.fl-coreos {
-  color: #2185d0;
+  color: var(--blue);
 }
 
 i.fl-opensuse {
@@ -694,7 +694,7 @@ i.fl-tux {
   margin: 0 -4px 0 6px;
   padding: 0;
   border: 0;
-  color: #f88400;
+  color: var(--warning);
   background: transparent;
   cursor: pointer;
   line-height: 1;
@@ -706,7 +706,7 @@ i.fl-tux {
   width: 19px;
   height: 19px;
   margin: 0;
-  color: #f88400;
+  color: var(--warning);
   stroke-width: 2;
 }
 
@@ -924,7 +924,7 @@ i.fl-tux {
   border-width: 5px;
   border-style: solid;
   border-color: #03a9f4;
-  border-right-color: #4caf50;
+  border-right-color: var(--green);
   border-bottom-color: #e41e10;
   border-left-color: #ff9800;
   animation-duration: 0.9s;
@@ -1065,8 +1065,8 @@ i.fl-tux {
 
 .empty-state-icon.is-success {
   color: var(--green);
-  background: rgba(76, 175, 80, 0.12);
-  border-color: rgba(76, 175, 80, 0.22);
+  background: rgba(0, 201, 81, 0.12);
+  border-color: rgba(0, 201, 81, 0.22);
 }
 
 .empty-state-icon.is-success svg,
@@ -1323,12 +1323,12 @@ i.fl-tux {
 
 .admin-nav a[data-admin-nav="server"] .admin-nav-svg,
 .admin-nav a[data-admin-nav="notification"] .admin-nav-svg {
-  color: #4caf50;
+  color: var(--green);
 }
 
 .admin-nav a[data-admin-nav="monitor"] .admin-nav-svg,
 .admin-nav a[data-admin-nav="cron"] .admin-nav-svg {
-  color: #f88400;
+  color: var(--warning);
 }
 
 .admin-nav a[data-admin-nav="rule"] .admin-nav-svg {
@@ -1342,7 +1342,7 @@ i.fl-tux {
 
 .admin-nav a[data-admin-nav="ddns"] .admin-nav-svg,
 .admin-nav a[data-admin-nav="setting"] .admin-nav-svg {
-  color: #2185d0;
+  color: var(--blue);
 }
 
 .admin-nav a:hover,
@@ -1401,7 +1401,7 @@ i.fl-tux {
 }
 
 .admin-header-actions .admin-button[data-top-action="home"] .admin-button-svg {
-  color: #4caf50;
+  color: var(--green);
 }
 
 .admin-header-actions .admin-button[data-top-action="logout"] .admin-button-svg {
@@ -1430,7 +1430,7 @@ i.fl-tux {
 }
 
 .admin-button[data-toolbar-action="add"] .admin-button-svg {
-  color: #4caf50;
+  color: var(--green);
 }
 
 .admin-button[data-toolbar-action="token"] .admin-button-svg {
@@ -1442,7 +1442,7 @@ i.fl-tux {
 }
 
 .admin-button[data-form-action="save"] .admin-button-svg {
-  color: #4caf50;
+  color: var(--green);
 }
 
 .admin-button[data-form-action="generate"] .admin-button-svg {
@@ -1626,12 +1626,12 @@ i.fl-tux {
 
 .admin-stat-icon[data-stat-icon="server"],
 .admin-stat-icon[data-stat-icon="bell"] {
-  color: #4caf50;
+  color: var(--green);
 }
 
 .admin-stat-icon[data-stat-icon="monitor"],
 .admin-stat-icon[data-stat-icon="calendar"] {
-  color: #f88400;
+  color: var(--warning);
 }
 
 .admin-stat-icon[data-stat-icon="nat"],
@@ -1641,7 +1641,7 @@ i.fl-tux {
 
 .admin-stat-icon[data-stat-icon="ddns"],
 .admin-stat-icon[data-stat-icon="settings"] {
-  color: #2185d0;
+  color: var(--blue);
 }
 
 .admin-stat-card span,
@@ -1714,7 +1714,7 @@ i.fl-tux {
 }
 
 .admin-status-icon[data-stat-icon="monitor"] {
-  color: #f88400;
+  color: var(--warning);
 }
 
 .admin-status-icon[data-stat-icon="alert"] {
@@ -1726,7 +1726,7 @@ i.fl-tux {
 }
 
 .admin-status-icon[data-stat-icon="settings"] {
-  color: #2185d0;
+  color: var(--blue);
 }
 
 .admin-status-item small,
@@ -1767,14 +1767,14 @@ i.fl-tux {
   margin-top: 8px;
   overflow: hidden;
   border-radius: 999px;
-  background: rgba(76, 175, 80, 0.14);
+  background: rgba(0, 201, 81, 0.14);
 }
 
 .admin-status-meter i {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: #4caf50;
+  background: var(--green);
 }
 
 .admin-button,
@@ -1848,11 +1848,11 @@ i.fl-tux {
 }
 
 .admin-button[data-batch-action="select"] .admin-button-svg {
-  color: #4caf50;
+  color: var(--green);
 }
 
 .admin-button[data-batch-action="group"] .admin-button-svg {
-  color: #f88400;
+  color: var(--warning);
 }
 
 .admin-button[data-batch-action="update"] .admin-button-svg {
@@ -1896,16 +1896,16 @@ i.fl-tux {
 }
 
 .admin-icon-btn[data-copy-value] .svg-icon {
-  color: #4caf50;
+  color: var(--green);
 }
 
 .admin-icon-btn[data-manual-cron] .svg-icon {
-  color: #f88400;
+  color: var(--warning);
 }
 
 .admin-icon-btn[data-copy-install] .svg-icon,
 .admin-icon-btn[data-copy-value] .svg-icon {
-  color: #4caf50;
+  color: var(--green);
 }
 
 .admin-icon-btn.is-danger {
@@ -2246,7 +2246,7 @@ i.fl-tux {
   width: 17px;
   height: 17px;
   margin: 0;
-  color: #f88400;
+  color: var(--warning);
   stroke-width: 2;
 }
 
@@ -2262,7 +2262,7 @@ i.fl-tux {
   width: 17px;
   height: 17px;
   margin-right: 0;
-  color: #f88400;
+  color: var(--warning);
   font-size: 16px;
 }
 
@@ -2317,7 +2317,7 @@ i.fl-tux {
 }
 
 .admin-copy-chip .admin-chip-svg {
-  color: #4caf50;
+  color: var(--green);
 }
 
 .admin-copy-chip code {
@@ -2450,7 +2450,7 @@ i.fl-tux {
 
 .admin-script-head .script-global-svg,
 .admin-script-head .script-linux-svg {
-  color: #f88400;
+  color: var(--warning);
 }
 
 .admin-script-head .script-windows-svg {
@@ -2496,7 +2496,7 @@ i.fl-tux {
 }
 
 .admin-badge.is-green {
-  background: rgba(76, 175, 80, 0.14);
+  background: rgba(0, 201, 81, 0.14);
   color: #2e7d32;
 }
 
@@ -2786,7 +2786,7 @@ i.fl-tux {
   width: 28px;
   height: 28px;
   border: 3px solid #03a9f4;
-  border-right-color: #4caf50;
+  border-right-color: var(--green);
   border-bottom-color: #e41e10;
   border-left-color: #ff9800;
   border-radius: 50%;
@@ -3054,7 +3054,7 @@ i.fl-tux {
 }
 
 .network-stat-item[data-network-stat="min"] {
-  border-color: rgba(76, 175, 80, 0.18);
+  border-color: rgba(0, 201, 81, 0.18);
 }
 
 .network-stat-item[data-network-stat="loss"] {
@@ -3112,7 +3112,7 @@ i.fl-tux {
   width: 46px;
   height: 46px;
   border: 4px solid #03a9f4;
-  border-right-color: #4caf50;
+  border-right-color: var(--green);
   border-bottom-color: #e41e10;
   border-left-color: #ff9800;
   border-radius: 50%;
@@ -3471,7 +3471,7 @@ i.fl-tux {
     margin: 8px 0 0;
     padding: 8px 10px;
     border: 1px solid rgba(255, 255, 255, 0.68);
-    border-radius: 12px;
+    border-radius: 999px;
     box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
   }
 

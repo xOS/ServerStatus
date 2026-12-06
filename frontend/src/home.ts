@@ -1583,7 +1583,7 @@ function parseTrafficBytes(text: string) {
 function badgeInlineStyle(stat: GroupStat) {
   if (stat.total === 0) return ''
   if (stat.offline === stat.total) return 'background-color:#f44336'
-  if (stat.offline === 0) return 'background-color:#4caf50'
+  if (stat.offline === 0) return 'background-color:var(--green)'
   return 'background-color:#ff8840'
 }
 
