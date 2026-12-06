@@ -925,7 +925,6 @@ function renderSvgChart(container: HTMLElement, series: Series[], serverNameValu
     const latestX = x(latest.time).toFixed(1)
     const latestY = y(latest.value).toFixed(1)
     return `
-      <path class="network-line-shadow" d="${d}" stroke="${item.color}"></path>
       <path class="network-line" d="${d}" stroke="${item.color}"></path>
       <circle class="network-line-end" cx="${latestX}" cy="${latestY}" r="3.5" fill="${item.color}"></circle>
     `
