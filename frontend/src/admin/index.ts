@@ -97,6 +97,7 @@ let dialog: HTMLDialogElement
 let toastTimer = 0
 let adminAbortController: AbortController | undefined
 let adminCleanupTasks: Array<() => void> = []
+let adminDataRequest = 0
 const entityRows = new Map<AdminKey, Row[]>()
 let settingsCache: Row | null = null
 let adminBrandName = 'ServerStatus'
@@ -384,7 +385,6 @@ export function initAdmin(container: HTMLDivElement) {
   dialog = requiredDialog('admin-dialog')
   applyLogoImage(document.querySelector<HTMLElement>('.admin-brand [data-logo-root]'), DEFAULT_LOGO_URL)
   bindAdminEvents()
-  void loadAdminProfile()
   renderAdminRoute()
   return cleanupAdmin
 }
@@ -436,6 +436,7 @@ function oauthLoginUrl() {
 }
 
 function cleanupAdmin() {
+  adminDataRequest++
   adminAbortController?.abort()
   adminAbortController = undefined
   for (const cleanup of adminCleanupTasks.splice(0)) cleanup()
@@ -470,9 +471,9 @@ function bindAdminEvents() {
       return
     }
 
-    const refreshButton = target.closest<HTMLElement>('[data-refresh-admin]')
+    const refreshButton = target.closest<HTMLButtonElement>('[data-refresh-admin]')
     if (refreshButton) {
-      void refreshAdminTarget(refreshButton.dataset.refreshAdmin || currentAdminKey())
+      if (!refreshButton.disabled) void refreshAdminTarget(currentAdminKey())
       return
     }
 
@@ -620,109 +621,118 @@ function bindAdminEvents() {
 async function renderAdminRoute() {
   const key = currentAdminKey()
   setActiveNav(key)
+  void loadAdminProfile()
+  await refreshAdminTarget(key, true)
+}
 
-  if (key === 'dashboard') {
-    await renderDashboard()
-    return
-  }
-  if (key === 'api') {
-    await renderApiTokens()
-    return
-  }
-  if (key === 'setting') {
-    await renderSettings()
-    return
-  }
-
+async function refreshAdminTarget(key: AdminKey, resetView = false) {
+  const area = contentArea
+  if (!area?.isConnected || key !== currentAdminKey()) return
+  const request = ++adminDataRequest
+  const isCurrent = () => request === adminDataRequest && area.isConnected && key === currentAdminKey()
+  const refreshing = !resetView && area.dataset.adminView === key
   const config = entityConfigs[key]
-  if (!config) {
-    contentArea.innerHTML = emptyPanel('页面不存在')
-    return
+  const button = refreshing ? area.querySelector<HTMLButtonElement>('[data-refresh-admin]') : null
+  if (button) button.disabled = true
+  if (!refreshing) {
+    delete area.dataset.adminView
+    const title = config?.title || (key === 'api' ? ' API Token' : key === 'setting' ? '系统设置' : '后台概览')
+    area.innerHTML = loadingPanel(`加载${title}...`)
   }
-  await renderEntityPage(config)
-}
-
-async function refreshAdminTarget(target: string) {
-  if (target === 'dashboard') {
-    await renderDashboard()
-    return
-  }
-  if (target === 'api') {
-    await renderApiTokens()
-    return
-  }
-  if (target === 'setting') {
-    await renderSettings()
-    return
-  }
-  const config = entityConfigs[target as AdminKey]
-  if (config) {
-    await renderEntityPage(config)
-    return
-  }
-  await renderAdminRoute()
-}
-
-async function renderDashboard() {
-  contentArea.innerHTML = loadingPanel('加载后台概览...')
   try {
-    const [overview, profile] = await Promise.all([
-      apiFetch<unknown>(adminApiPath('/overview')),
-      apiFetch<unknown>(apiPath('/profile')),
-    ])
-
-    const total = countValue(overview, 'servers.total')
-    const online = countValue(overview, 'servers.online')
-    const offline = countValue(overview, 'servers.offline', Math.max(total - online, 0))
-    const monitorTotal = countValue(overview, 'monitors.total')
-    const cronTotal = countValue(overview, 'crons.total')
-    const notificationTotal = countValue(overview, 'notifications.total')
-    const alertRuleTotal = countValue(overview, 'alert_rules.total')
-    const ddnsTotal = countValue(overview, 'ddns.total')
-    const natTotal = countValue(overview, 'nat.total')
-    const tokenTotal = countValue(overview, 'tokens.total')
-    const onlineRate = total > 0 ? Math.round((online / total) * 100) : 0
-    const profileRow = objectFrom(profile)
-    updateAdminBrand(profileRow)
-    contentArea.innerHTML = `
-      <div class="admin-overview">
-        ${statCard('服务器', String(total), `${online} 在线`, 'server', '/dashboard/server')}
-        ${statCard('监控', String(monitorTotal), 'ICMP / TCP', 'monitor', '/dashboard/monitor')}
-        ${statCard('计划任务', String(cronTotal), '定时与触发', 'calendar', '/dashboard/cron')}
-        ${statCard('通知', String(notificationTotal), `${alertRuleTotal} 条规则`, 'bell', '/dashboard/notification')}
-        ${statCard('DDNS', String(ddnsTotal), '解析配置', 'ddns', '/dashboard/ddns')}
-        ${statCard('NAT', String(natTotal), '内网映射', 'nat', '/dashboard/nat')}
-        ${statCard('API Token', String(tokenTotal), '请求头授权', 'key', '/dashboard/api')}
-      </div>
-      <section class="admin-panel">
-        <div class="admin-panel-head">
-          <div>
-            <h2>运行状态</h2>
-            <p>后台数据通过 REST API 实时读取，点击下方条目可进入对应管理页面。</p>
-          </div>
-          <button class="admin-button is-ghost" type="button" data-refresh-admin="dashboard" data-toolbar-action="refresh">${icon('refresh', 'admin-button-svg')}<span>刷新</span></button>
-        </div>
-        <div class="admin-status-grid">
-          ${statusMeter('服务器在线率', `${onlineRate}%`, onlineRate, `${online} 在线 / ${offline} 离线`, '/dashboard/server')}
-          ${statusItem('离线服务器', String(offline), `${total} 台总数`, 'server', '/dashboard/server')}
-          ${statusItem('监控任务', String(monitorTotal), '网络探测配置', 'monitor', '/dashboard/monitor')}
-          ${statusItem('通知规则', String(alertRuleTotal), '事件触发规则', 'alert', '/dashboard/rule')}
-          ${statusItem('授权 Token', String(tokenTotal), 'Authorization 请求头', 'key', '/dashboard/api')}
-          ${statusItem('刷新时间', currentTimeLabel(), '本页数据读取时间', 'activity', '/dashboard')}
-        </div>
-      </section>
-    `
+    if (key === 'dashboard') await renderDashboard(area, refreshing, isCurrent)
+    else if (key === 'api') await renderApiTokens(area, refreshing, isCurrent)
+    else if (key === 'setting') await renderSettings(area, refreshing, isCurrent)
+    else if (config) await renderEntityPage(config, area, refreshing, isCurrent)
+    else throw new Error('页面不存在')
+    if (isCurrent()) area.dataset.adminView = key
   } catch (error) {
-    handlePageError(error)
+    if (!isCurrent()) return
+    if (refreshing) toast(`刷新失败：${errorMessage(error)}`, true)
+    else handlePageError(error)
+  } finally {
+    if (isCurrent() && button) button.disabled = false
   }
+}
+
+async function renderDashboard(area: HTMLElement, refreshing: boolean, isCurrent: () => boolean) {
+  const overview = await apiFetch<unknown>(adminApiPath('/overview'))
+  if (!isCurrent()) return
+
+  const total = countValue(overview, 'servers.total')
+  const online = countValue(overview, 'servers.online')
+  const offline = countValue(overview, 'servers.offline', Math.max(total - online, 0))
+  const monitorTotal = countValue(overview, 'monitors.total')
+  const cronTotal = countValue(overview, 'crons.total')
+  const notificationTotal = countValue(overview, 'notifications.total')
+  const alertRuleTotal = countValue(overview, 'alert_rules.total')
+  const ddnsTotal = countValue(overview, 'ddns.total')
+  const natTotal = countValue(overview, 'nat.total')
+  const tokenTotal = countValue(overview, 'tokens.total')
+  const onlineRate = total > 0 ? Math.round((online / total) * 100) : 0
+  const cards = [
+    ['服务器', String(total), `${online} 在线`, 'server', '/dashboard/server'],
+    ['监控', String(monitorTotal), 'ICMP / TCP', 'monitor', '/dashboard/monitor'],
+    ['计划任务', String(cronTotal), '定时与触发', 'calendar', '/dashboard/cron'],
+    ['通知', String(notificationTotal), `${alertRuleTotal} 条规则`, 'bell', '/dashboard/notification'],
+    ['DDNS', String(ddnsTotal), '解析配置', 'ddns', '/dashboard/ddns'],
+    ['NAT', String(natTotal), '内网映射', 'nat', '/dashboard/nat'],
+    ['API Token', String(tokenTotal), '请求头授权', 'key', '/dashboard/api'],
+  ] as const
+  const status = [
+    ['服务器在线率', `${onlineRate}%`, `${online} 在线 / ${offline} 离线`, '', '/dashboard/server'],
+    ['离线服务器', String(offline), `${total} 台总数`, 'server', '/dashboard/server'],
+    ['监控任务', String(monitorTotal), '网络探测配置', 'monitor', '/dashboard/monitor'],
+    ['通知规则', String(alertRuleTotal), '事件触发规则', 'alert', '/dashboard/rule'],
+    ['授权 Token', String(tokenTotal), 'Authorization 请求头', 'key', '/dashboard/api'],
+    ['刷新时间', currentTimeLabel(), '本页数据读取时间', 'activity', '/dashboard'],
+  ] as const
+  if (refreshing) {
+    updateDashboardValues(area.querySelectorAll('.admin-stat-card'), cards, 'small')
+    updateDashboardValues(area.querySelectorAll('.admin-status-item'), status, 'em')
+    const meter = area.querySelector<HTMLElement>('.admin-status-meter i')
+    if (meter) meter.style.width = `${Math.max(0, Math.min(100, onlineRate))}%`
+    return
+  }
+  area.innerHTML = `
+    <div class="admin-overview">
+      ${cards.map(([label, text, subtext, iconName, href]) => statCard(label, text, subtext, iconName, href)).join('')}
+    </div>
+    <section class="admin-panel">
+      <div class="admin-panel-head">
+        <div>
+          <h2>运行状态</h2>
+          <p>后台数据通过 REST API 实时读取，点击下方条目可进入对应管理页面。</p>
+        </div>
+        <button class="admin-button is-ghost" type="button" data-refresh-admin="dashboard" data-toolbar-action="refresh">${icon('refresh', 'admin-button-svg')}<span>刷新</span></button>
+      </div>
+      <div class="admin-status-grid">
+        ${status.map(([label, text, subtext, iconName, href]) => iconName
+          ? statusItem(label, text, subtext, iconName, href)
+          : statusMeter(label, text, onlineRate, subtext, href)).join('')}
+      </div>
+    </section>
+  `
+}
+
+function updateDashboardValues(elements: NodeListOf<Element>, metrics: readonly (readonly string[])[], detailTag: string) {
+  metrics.forEach(([, text, detail], index) => {
+    const element = elements[index]
+    if (!element) return
+    const number = element.querySelector('strong')
+    const description = element.querySelector(detailTag)
+    if (number && number.textContent !== text) number.textContent = text
+    if (description && description.textContent !== detail) description.textContent = detail
+  })
 }
 
 async function loadAdminProfile() {
+  const area = contentArea
   try {
     const profile = await apiFetch<unknown>(apiPath('/profile'))
-    updateAdminBrand(objectFrom(profile))
+    if (area.isConnected) updateAdminBrand(objectFrom(profile))
   } catch {
-    updateAdminBrand({})
+    if (area.isConnected) updateAdminBrand({})
   }
 }
 
@@ -766,33 +776,42 @@ function loginOAuthAllowed(profile: Row) {
   return input === undefined || toBool(input)
 }
 
-async function renderEntityPage(config: EntityConfig) {
-  contentArea.innerHTML = loadingPanel(`加载${config.title}...`)
-  try {
-    const payload = await apiFetch<unknown>(config.endpoint)
-    const rows = config.rowsFrom(payload)
-    entityRows.set(config.key, rows)
-    await loadDisplayLookups(config.key)
-    contentArea.innerHTML = `
-      <section class="admin-panel">
-        <div class="admin-panel-head">
-          <div>
-            <h2>${escapeHtml(config.title)}</h2>
-            <p>${escapeHtml(config.description)}</p>
-          </div>
-          <div class="admin-toolbar">
-            ${config.key === 'server' ? serverBatchToolbar(rows.length) : ''}
-            <button class="admin-button is-ghost" type="button" data-refresh-admin="${config.key}" data-toolbar-action="refresh">${icon('refresh', 'admin-button-svg')}<span>刷新</span></button>
-            <button class="admin-button is-ghost" type="button" data-add-entity="${config.key}" data-toolbar-action="add">${icon('edit', 'admin-button-svg')}<span>${escapeHtml(config.addLabel)}</span></button>
-          </div>
-        </div>
-        ${tableMarkup(config, rows)}
-      </section>
-    `
-    if (config.key === 'server') updateServerBatchState()
-  } catch (error) {
-    handlePageError(error)
+async function renderEntityPage(config: EntityConfig, area: HTMLElement, refreshing: boolean, isCurrent: () => boolean) {
+  const [payload] = await Promise.all([
+    apiFetch<unknown>(config.endpoint),
+    loadDisplayLookups(config.key, refreshing, isCurrent),
+  ])
+  if (!isCurrent()) return
+  const rows = config.rowsFrom(payload)
+  entityRows.set(config.key, rows)
+  if (refreshing) {
+    const selected = config.key === 'server' ? new Set(selectedServerIds()) : undefined
+    updateTableRows(area, entityTableRows(config, rows))
+    if (selected) {
+      for (const checkbox of serverSelectionInputs()) checkbox.checked = selected.has(Number(checkbox.value))
+      const total = area.querySelector('[data-server-total]')
+      if (total) total.textContent = String(rows.length)
+      updateServerBatchState()
+    }
+    return
   }
+  area.innerHTML = `
+    <section class="admin-panel">
+      <div class="admin-panel-head">
+        <div>
+          <h2>${escapeHtml(config.title)}</h2>
+          <p>${escapeHtml(config.description)}</p>
+        </div>
+        <div class="admin-toolbar">
+          ${config.key === 'server' ? serverBatchToolbar(rows.length) : ''}
+          <button class="admin-button is-ghost" type="button" data-refresh-admin="${config.key}" data-toolbar-action="refresh">${icon('refresh', 'admin-button-svg')}<span>刷新</span></button>
+          <button class="admin-button is-ghost" type="button" data-add-entity="${config.key}" data-toolbar-action="add">${icon('edit', 'admin-button-svg')}<span>${escapeHtml(config.addLabel)}</span></button>
+        </div>
+      </div>
+      ${tableMarkup(config, rows)}
+    </section>
+  `
+  if (config.key === 'server') updateServerBatchState()
 }
 
 async function loadAdminLookups() {
@@ -812,15 +831,20 @@ async function loadAdminLookups() {
   }
 }
 
-async function loadDisplayLookups(key: AdminKey) {
-  if (!['server', 'monitor', 'cron', 'rule', 'nat'].includes(key)) return
-  const keys: AdminKey[] = ['server', 'cron', 'ddns']
-  await settleAll(keys.map(async (lookupKey) => {
-    if (entityRows.has(lookupKey)) return
+async function loadDisplayLookups(key: AdminKey, refreshing: boolean, isCurrent: () => boolean) {
+  const lookups: Partial<Record<AdminKey, AdminKey[]>> = {
+    server: ['ddns'],
+    monitor: ['server', 'cron'],
+    cron: ['server'],
+    rule: ['cron'],
+    nat: ['server'],
+  }
+  await settleAll((lookups[key] || []).map(async (lookupKey) => {
+    if (!refreshing && entityRows.has(lookupKey)) return
     const config = entityConfigs[lookupKey]
     if (!config) return
     const payload = await apiFetch<unknown>(config.endpoint)
-    entityRows.set(lookupKey, config.rowsFrom(payload))
+    if (isCurrent()) entityRows.set(lookupKey, config.rowsFrom(payload))
   }))
 }
 
@@ -830,97 +854,124 @@ function settleAll<T>(promises: Array<Promise<T>>) {
     .catch((reason) => ({ status: 'rejected' as const, reason }))))
 }
 
-async function renderApiTokens() {
-  contentArea.innerHTML = loadingPanel('加载 API Token...')
-  try {
-    const payload = await apiFetch<unknown>(adminApiPath('/token'))
-    const rows = arrayFromObject(payload, 'result')
-    contentArea.innerHTML = `
-      <section class="admin-panel">
-        <div class="admin-panel-head">
-          <div>
-            <h2>API 管理</h2>
-            <p>创建和管理可通过 Authorization 请求头访问接口的 Token。</p>
-          </div>
-          <div class="admin-toolbar">
-            <button class="admin-button is-ghost" type="button" data-open-token-dialog data-toolbar-action="token">${icon('key', 'admin-button-svg')}<span>生成</span></button>
-            <button class="admin-button is-ghost" type="button" data-refresh-admin="api" data-toolbar-action="refresh">${icon('refresh', 'admin-button-svg')}<span>刷新</span></button>
-          </div>
-        </div>
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead><tr><th>备注</th><th>Token</th><th class="is-actions">操作</th></tr></thead>
-            <tbody>
-              ${rows.map((row) => `
-                <tr>
-                  <td>${escapeHtml(apiTokenNote(row) || '-')}</td>
-                  <td>${copyTextCell(apiTokenValue(row), '复制 Token')}</td>
-                  <td class="is-actions">
-                    <button class="admin-icon-btn" data-copy-value="${escapeAttribute(apiTokenValue(row))}" title="复制" aria-label="复制 Token">${icon('copy')}</button>
-                    <button class="admin-icon-btn is-danger" data-token-delete="${escapeAttribute(apiTokenValue(row))}" title="删除" aria-label="删除 Token">${icon('trash')}</button>
-                  </td>
-                </tr>
-              `).join('') || `<tr><td colspan="3" class="admin-empty-cell">暂无 Token</td></tr>`}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    `
-  } catch (error) {
-    handlePageError(error)
+async function renderApiTokens(area: HTMLElement, refreshing: boolean, isCurrent: () => boolean) {
+  const payload = await apiFetch<unknown>(adminApiPath('/token'))
+  if (!isCurrent()) return
+  const rows = arrayFromObject(payload, 'result')
+  const tableRows = rows.map((row) => `
+    <tr>
+      <td>${escapeHtml(apiTokenNote(row) || '-')}</td>
+      <td>${copyTextCell(apiTokenValue(row), '复制 Token')}</td>
+      <td class="is-actions">
+        <button class="admin-icon-btn" data-copy-value="${escapeAttribute(apiTokenValue(row))}" title="复制" aria-label="复制 Token">${icon('copy')}</button>
+        <button class="admin-icon-btn is-danger" data-token-delete="${escapeAttribute(apiTokenValue(row))}" title="删除" aria-label="删除 Token">${icon('trash')}</button>
+      </td>
+    </tr>
+  `).join('') || `<tr><td colspan="3" class="admin-empty-cell">暂无 Token</td></tr>`
+  if (refreshing) {
+    updateTableRows(area, tableRows)
+    return
   }
+  area.innerHTML = `
+    <section class="admin-panel">
+      <div class="admin-panel-head">
+        <div>
+          <h2>API 管理</h2>
+          <p>创建和管理可通过 Authorization 请求头访问接口的 Token。</p>
+        </div>
+        <div class="admin-toolbar">
+          <button class="admin-button is-ghost" type="button" data-open-token-dialog data-toolbar-action="token">${icon('key', 'admin-button-svg')}<span>生成</span></button>
+          <button class="admin-button is-ghost" type="button" data-refresh-admin="api" data-toolbar-action="refresh">${icon('refresh', 'admin-button-svg')}<span>刷新</span></button>
+        </div>
+      </div>
+      <div class="admin-table-wrap">
+        <table class="admin-table">
+          <thead><tr><th>备注</th><th>Token</th><th class="is-actions">操作</th></tr></thead>
+          <tbody>${tableRows}</tbody>
+        </table>
+      </div>
+    </section>
+  `
 }
 
-async function renderSettings() {
-  contentArea.innerHTML = loadingPanel('加载系统设置...')
-  try {
-    const [payload, profilePayload] = await Promise.all([
-      apiFetch<Row>(adminApiPath('/setting')),
-      apiFetch<unknown>(apiPath('/profile')).catch(() => null),
-    ])
-    const settings = objectFrom(get(payload, 'Settings'))
-    const profile = objectFrom((profilePayload as { data?: unknown } | null)?.data || profilePayload)
-    settingsCache = settings
-    const logoURL = settingLogoURL(settings) || profileLogoSetting(profile)
+function updateTableRows(area: HTMLElement, rows: string) {
+  const wrapper = area.querySelector('.admin-table-wrap')
+  const body = wrapper?.querySelector('tbody')
+  if (!wrapper || !body) return
+  const { scrollLeft, scrollTop } = wrapper
+  body.innerHTML = rows
+  wrapper.scrollLeft = scrollLeft
+  wrapper.scrollTop = scrollTop
+}
 
-    contentArea.innerHTML = `
-      <section class="admin-panel">
-        <div class="admin-panel-head">
-          <div>
-            <h2>系统设置</h2>
-            <p>修改站点、通知和 gRPC 基础配置。</p>
-          </div>
-        </div>
-        <form class="admin-form-grid" data-setting-form>
-          ${inputMarkup('Title', '站点名称', settings.Title)}
-          ${inputMarkup('LogoURL', 'Logo 图片 URL', logoURL, 'text', '留空使用项目本地 Logo')}
-          ${inputMarkup('Admin', '管理员账号', settings.Admin)}
-          ${inputMarkup('FooterYear', '页脚年份', settings.FooterYear || '2026')}
-          ${inputMarkup('FooterName', '页脚作者名称', settings.FooterName || '春夏')}
-          ${inputMarkup('FooterURL', '页脚作者链接', settings.FooterURL || 'http://www.nange.cn')}
-          ${checkboxMarkup('EnableOAuthLogin', '启用账号授权登录', settings.EnableOAuthLogin)}
-          ${checkboxMarkup('EnableAPIKeyLogin', '允许 API 请求头授权', settings.EnableAPIKeyLogin)}
-          ${inputMarkup('GRPCHost', 'gRPC Host', settings.GRPCHost)}
-          ${inputMarkup('GRPCPort', 'gRPC 端口', settings.GRPCPort, 'number')}
-          ${selectMarkup('Cover', 'IP 变更通知范围', [['0', '忽略指定服务器'], ['1', '仅指定服务器']], settings.Cover)}
-          ${inputMarkup('IPChangeNotificationTag', 'IP 变更通知组', settings.IPChangeNotificationTag)}
-          ${textareaMarkup('IgnoredIPNotification', '忽略服务器 ID', settings.IgnoredIPNotification, 2)}
-          ${textareaMarkup('CustomNameservers', '自定义 DNS', settings.CustomNameservers, 2)}
-          ${textareaMarkup('AllowedOrigins', 'API 跨域白名单', settings.AllowedOrigins, 2)}
-          ${inputMarkup('ViewPassword', '查看密码', settings.ViewPassword)}
-          ${checkboxMarkup('EnableIPChangeNotification', '启用 IP 变更通知', settings.EnableIPChangeNotification)}
-          ${checkboxMarkup('EnablePlainIPInNotification', '通知中显示明文 IP', settings.EnablePlainIPInNotification)}
-          ${textareaMarkup('CustomCode', '前台自定义代码', settings.CustomCode, 5)}
-          ${textareaMarkup('CustomCodeDashboard', '后台自定义代码', settings.CustomCodeDashboard, 5)}
-          <div class="admin-form-actions">
-            <button class="admin-button is-ghost" type="submit" data-form-action="save">${icon('settings', 'admin-button-svg')}<span>保存设置</span></button>
-          </div>
-        </form>
-      </section>
-    `
-  } catch (error) {
-    handlePageError(error)
+async function renderSettings(area: HTMLElement, refreshing: boolean, isCurrent: () => boolean) {
+  const [payload, profilePayload] = await Promise.all([
+    apiFetch<Row>(adminApiPath('/setting')),
+    apiFetch<unknown>(apiPath('/profile')).catch(() => null),
+  ])
+  if (!isCurrent()) return
+  settingsCache = objectFrom(get(payload, 'Settings'))
+  const profile = objectFrom((profilePayload as { data?: unknown } | null)?.data || profilePayload)
+  const settings: Row = {
+    ...settingsCache,
+    LogoURL: settingLogoURL(settingsCache) || profileLogoSetting(profile),
+    FooterYear: settingsCache.FooterYear || '2026',
+    FooterName: settingsCache.FooterName || '春夏',
+    FooterURL: settingsCache.FooterURL || 'http://www.nange.cn',
   }
+  const form = refreshing ? area.querySelector<HTMLFormElement>('[data-setting-form]') : null
+  if (form) {
+    if (profilePayload) updateAdminBrand(profile)
+    for (const field of form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[name], textarea[name]')) {
+      const nextValue = settings[field.name]
+      if (field instanceof HTMLInputElement && field.type === 'checkbox') {
+        field.defaultChecked = field.checked = toBool(nextValue)
+      } else if (field.hasAttribute('data-admin-select-value')) {
+        const options = field.closest('[data-admin-select]')?.querySelectorAll<HTMLElement>('[data-admin-select-option]')
+        const option = Array.from(options || []).find((item) => item.dataset.adminSelectOption === normalizeFieldValue(nextValue)) || options?.[0]
+        if (option) setAdminSelectValue(option)
+      } else {
+        field.defaultValue = field.value = normalizeFieldValue(nextValue)
+      }
+    }
+    return
+  }
+
+  area.innerHTML = `
+    <section class="admin-panel">
+      <div class="admin-panel-head">
+        <div>
+          <h2>系统设置</h2>
+          <p>修改站点、通知和 gRPC 基础配置。</p>
+        </div>
+      </div>
+      <form class="admin-form-grid" data-setting-form>
+        ${inputMarkup('Title', '站点名称', settings.Title)}
+        ${inputMarkup('LogoURL', 'Logo 图片 URL', settings.LogoURL, 'text', '留空使用项目本地 Logo')}
+        ${inputMarkup('Admin', '管理员账号', settings.Admin)}
+        ${inputMarkup('FooterYear', '页脚年份', settings.FooterYear)}
+        ${inputMarkup('FooterName', '页脚作者名称', settings.FooterName)}
+        ${inputMarkup('FooterURL', '页脚作者链接', settings.FooterURL)}
+        ${checkboxMarkup('EnableOAuthLogin', '启用账号授权登录', settings.EnableOAuthLogin)}
+        ${checkboxMarkup('EnableAPIKeyLogin', '允许 API 请求头授权', settings.EnableAPIKeyLogin)}
+        ${inputMarkup('GRPCHost', 'gRPC Host', settings.GRPCHost)}
+        ${inputMarkup('GRPCPort', 'gRPC 端口', settings.GRPCPort, 'number')}
+        ${selectMarkup('Cover', 'IP 变更通知范围', [['0', '忽略指定服务器'], ['1', '仅指定服务器']], settings.Cover)}
+        ${inputMarkup('IPChangeNotificationTag', 'IP 变更通知组', settings.IPChangeNotificationTag)}
+        ${textareaMarkup('IgnoredIPNotification', '忽略服务器 ID', settings.IgnoredIPNotification, 2)}
+        ${textareaMarkup('CustomNameservers', '自定义 DNS', settings.CustomNameservers, 2)}
+        ${textareaMarkup('AllowedOrigins', 'API 跨域白名单', settings.AllowedOrigins, 2)}
+        ${inputMarkup('ViewPassword', '查看密码', settings.ViewPassword)}
+        ${checkboxMarkup('EnableIPChangeNotification', '启用 IP 变更通知', settings.EnableIPChangeNotification)}
+        ${checkboxMarkup('EnablePlainIPInNotification', '通知中显示明文 IP', settings.EnablePlainIPInNotification)}
+        ${textareaMarkup('CustomCode', '前台自定义代码', settings.CustomCode, 5)}
+        ${textareaMarkup('CustomCodeDashboard', '后台自定义代码', settings.CustomCodeDashboard, 5)}
+        <div class="admin-form-actions">
+          <button class="admin-button is-ghost" type="submit" data-form-action="save">${icon('settings', 'admin-button-svg')}<span>保存设置</span></button>
+        </div>
+      </form>
+    </section>
+  `
 }
 
 function tableMarkup(config: EntityConfig, rows: Row[]) {
@@ -941,24 +992,27 @@ function tableMarkup(config: EntityConfig, rows: Row[]) {
             ${config.columns.map((column) => `<th class="${column.className || ''}">${escapeHtml(column.label)}</th>`).join('')}
           </tr>
         </thead>
-        <tbody>
-          ${rows.map((row) => `
-            <tr class="admin-data-row" data-server-id="${escapeAttribute(value(row, 'ID'))}">
-              ${selectable ? `
-                <td class="is-select">
-                  <label class="admin-row-check" title="选择服务器">
-                    <input type="checkbox" data-server-select value="${escapeAttribute(value(row, 'ID'))}">
-                    <span></span>
-                  </label>
-                </td>
-              ` : ''}
-              ${config.columns.map((column) => `<td class="${column.className || ''}">${column.render(row)}</td>`).join('')}
-            </tr>
-          `).join('') || `<tr><td colspan="${config.columns.length + (selectable ? 1 : 0)}" class="admin-empty-cell">暂无数据</td></tr>`}
-        </tbody>
+        <tbody>${entityTableRows(config, rows)}</tbody>
       </table>
     </div>
   `
+}
+
+function entityTableRows(config: EntityConfig, rows: Row[]) {
+  const selectable = config.key === 'server'
+  return rows.map((row) => `
+    <tr class="admin-data-row" data-server-id="${escapeAttribute(value(row, 'ID'))}">
+      ${selectable ? `
+        <td class="is-select">
+          <label class="admin-row-check" title="选择服务器">
+            <input type="checkbox" data-server-select value="${escapeAttribute(value(row, 'ID'))}">
+            <span></span>
+          </label>
+        </td>
+      ` : ''}
+      ${config.columns.map((column) => `<td class="${column.className || ''}">${column.render(row)}</td>`).join('')}
+    </tr>
+  `).join('') || `<tr><td colspan="${config.columns.length + (selectable ? 1 : 0)}" class="admin-empty-cell">暂无数据</td></tr>`
 }
 
 function serverBatchToolbar(total: number) {
@@ -967,7 +1021,7 @@ function serverBatchToolbar(total: number) {
       <button class="admin-button is-ghost" type="button" data-select-all-servers data-batch-action="select">
         ${icon('checkSquare', 'admin-button-svg')}<span data-select-all-label>全选</span>
       </button>
-      <span class="admin-batch-count"><strong data-selected-count>0</strong> / ${escapeHtml(total)} 已选</span>
+      <span class="admin-batch-count"><strong data-selected-count>0</strong> / <span data-server-total>${escapeHtml(total)}</span> 已选</span>
       <button class="admin-button is-ghost" type="button" data-server-batch-group data-server-requires-selection data-batch-action="group" disabled>
         ${icon('group', 'admin-button-svg')}<span>批量改组</span>
       </button>
@@ -1189,7 +1243,7 @@ async function submitEntityForm(form: HTMLFormElement) {
     await apiFetch<ApiResponse>(postUrl, { method: 'POST', body: payload })
     dialog.close()
     toast('保存成功')
-    await renderEntityPage(config)
+    await refreshAdminTarget(key)
   } catch (error) {
     toast(errorMessage(error), true)
   } finally {
@@ -1211,7 +1265,7 @@ async function deleteEntity(key: AdminKey, id: string) {
   try {
     await apiFetch<ApiResponse>(adminApiPath(`/${config.deleteModel}/${encodeURIComponent(id)}`), { method: 'DELETE' })
     toast('删除成功')
-    await renderEntityPage(config)
+    await refreshAdminTarget(key)
   } catch (error) {
     toast(errorMessage(error), true)
   }
@@ -1268,7 +1322,7 @@ async function batchUpdateServerGroup(form: HTMLFormElement) {
     })
     dialog.close()
     toast('分组已更新')
-    await renderEntityPage(config)
+    await refreshAdminTarget('server')
   } catch (error) {
     toast(errorMessage(error), true)
   } finally {
@@ -1294,7 +1348,7 @@ async function batchDeleteServers() {
   try {
     await apiFetch<ApiResponse>(adminApiPath('/batch-delete-server'), { method: 'POST', json: ids })
     toast('服务器已删除')
-    await renderEntityPage(config)
+    await refreshAdminTarget('server')
   } catch (error) {
     toast(errorMessage(error), true)
   }
@@ -1347,7 +1401,7 @@ async function issueApiToken(form: HTMLFormElement) {
     form.reset()
     if (dialog.open) dialog.close()
     toast('Token 已生成')
-    await renderApiTokens()
+    await refreshAdminTarget('api')
   } catch (error) {
     toast(errorMessage(error), true)
   } finally {
@@ -1367,7 +1421,7 @@ async function deleteApiToken(token: string) {
   try {
     await apiFetch<ApiResponse>(adminApiPath(`/token/${encodeURIComponent(token)}`), { method: 'DELETE' })
     toast('Token 已删除')
-    await renderApiTokens()
+    await refreshAdminTarget('api')
   } catch (error) {
     toast(errorMessage(error), true)
   }
@@ -1389,8 +1443,7 @@ async function submitSettings(form: HTMLFormElement) {
   try {
     await apiFetch<ApiResponse>(adminApiPath('/setting'), { method: 'POST', body: payload })
     toast('设置已保存')
-    await loadAdminProfile()
-    await renderSettings()
+    await refreshAdminTarget('setting')
   } catch (error) {
     toast(errorMessage(error), true)
   } finally {
@@ -1410,15 +1463,20 @@ async function logout() {
 
 async function apiFetch<T>(url: string, options: ApiFetchOptions = {}): Promise<T> {
   const headers = authHeaders()
+  const method = options.method || 'GET'
   const body = options.json === undefined ? options.body : JSON.stringify(options.json)
   if (options.json !== undefined) headers.set('Content-Type', 'application/json')
   const response = await fetch(url, {
-    method: options.method || 'GET',
+    method,
+    cache: method === 'GET' ? 'no-store' : 'default',
     body,
     headers,
     credentials: 'include',
   })
-  const payload = await response.json().catch(() => ({})) as ApiResponse
+  const payload = await response.json().catch(() => {
+    if (response.ok && method === 'GET') throw new Error('接口返回的数据格式无效')
+    return {}
+  }) as ApiResponse
   if (!response.ok || payload.code === 403) {
     throw new Error(payload.message || `HTTP ${response.status}`)
   }
