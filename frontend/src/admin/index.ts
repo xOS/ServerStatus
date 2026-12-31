@@ -192,13 +192,14 @@ const entityConfigs: Partial<Record<AdminKey, EntityConfig>> = {
     columns: [
       { label: 'ID', className: 'is-narrow', render: (row) => escapeHtml(value(row, 'ID')) },
       { label: '名称', render: (row) => `<strong>${escapeHtml(value(row, 'Name'))}</strong>` },
+      { label: '状态', className: 'is-narrow', render: (row) => cronSwitchMarkup(row) },
       { label: '类型', render: (row) => Number(get(row, 'TaskType')) === 1 ? badge('触发任务') : badge('计划任务') },
       { label: '计划', render: (row) => escapeHtml(value(row, 'Scheduler') || '-') },
       { label: '命令', render: (row) => copyTextCell(truncate(value(row, 'Command'), 56), '复制命令', value(row, 'Command')) },
       { label: '服务器', render: (row) => cronServersMarkup(row) },
       { label: '通知组', render: (row) => badge(value(row, 'NotificationTag') || 'default') },
       { label: '最后执行', render: (row) => formatDate(get(row, 'LastExecutedAt')) },
-      { label: '结果', render: (row) => enabled(get(row, 'LastResult')) },
+      { label: '结果', render: (row) => cronResultMarkup(row) },
       { label: '操作', className: 'is-actions', render: (row) => `${actionButtons('cron', row)}<button class="admin-icon-btn" data-manual-cron="${escapeAttribute(value(row, 'ID'))}" title="手动执行" aria-label="手动执行">${icon('play')}</button>` },
     ],
     fields: [
@@ -210,6 +211,7 @@ const entityConfigs: Partial<Record<AdminKey, EntityConfig>> = {
       selectField('Cover', '执行范围', [['0', '仅指定服务器'], ['1', '排除指定服务器'], ['2', '由触发服务器执行']]),
       relationField('ServersRaw', '服务器列表', 'server', true),
       textField('NotificationTag', '通知组', 'default', '', 'notification-tags'),
+      checkboxField('Enable', '启用任务', true),
       checkboxField('PushSuccessful', '推送成功通知'),
     ],
   },
@@ -488,6 +490,12 @@ function bindAdminEvents() {
     if (deleteButton) {
       const key = deleteButton.dataset.deleteEntity as AdminKey
       deleteEntity(key, deleteButton.dataset.id || '')
+      return
+    }
+
+    const toggleCronButton = target.closest<HTMLButtonElement>('[data-toggle-cron]')
+    if (toggleCronButton) {
+      if (!toggleCronButton.disabled) void toggleCronStatus(toggleCronButton)
       return
     }
 
@@ -1375,17 +1383,41 @@ async function forceUpdateServers() {
   }
 }
 
+async function toggleCronStatus(button: HTMLButtonElement) {
+  const id = button.dataset.toggleCron || ''
+  if (!id) return
+  const currentEnabled = button.dataset.cronEnabled === '1'
+  const nextEnabled = !currentEnabled
+  button.disabled = true
+  try {
+    await apiFetch<ApiResponse>(adminApiPath(`/cron/${encodeURIComponent(id)}/toggle`), {
+      method: 'POST',
+      json: { enable: nextEnabled },
+    })
+    toast(nextEnabled ? '任务已开启' : '任务已关闭')
+    await refreshAdminTarget('cron')
+  } catch (error) {
+    button.disabled = false
+    toast(errorMessage(error), true)
+  }
+}
+
 async function manualCron(id: string) {
   if (!id) return
+  const row = findEntityRow('cron', id)
+  const isEnabled = cronEnabled(row)
   const confirmed = await confirmAction({
     title: '手动执行任务',
-    message: `确认立即触发计划任务 #${id}？`,
+    message: isEnabled
+      ? `确认立即触发计划任务 #${id}？`
+      : `任务 #${id} 当前处于关闭状态，确认仍要手动执行一次？`,
     confirmLabel: '执行',
   })
   if (!confirmed) return
   try {
     await apiFetch<ApiResponse>(adminApiPath(`/cron/${encodeURIComponent(id)}/manual`), { method: 'POST' })
     toast('任务已触发')
+    await refreshAdminTarget('cron')
   } catch (error) {
     toast(errorMessage(error), true)
   }
@@ -1767,6 +1799,44 @@ function monitorCoverMarkup(row: Row) {
   `
 }
 
+function cronEnabled(row?: Row) {
+  if (!row) return true
+  const raw = get(row, 'Enable')
+  if (raw === undefined || raw === null) return true
+  return toBool(raw)
+}
+
+function cronSwitchMarkup(row: Row) {
+  const id = value(row, 'ID')
+  const isEnabled = cronEnabled(row)
+  const stateText = isEnabled ? '开启' : '关闭'
+  const titleText = isEnabled ? '已开启，点击关闭' : '已关闭，点击开启'
+  return `
+    <button
+      class="admin-switch ${isEnabled ? 'is-checked' : ''}"
+      type="button"
+      role="switch"
+      aria-checked="${isEnabled ? 'true' : 'false'}"
+      aria-label="${escapeAttribute(titleText)}"
+      title="${escapeAttribute(titleText)}"
+      data-toggle-cron="${escapeAttribute(id)}"
+      data-cron-enabled="${isEnabled ? '1' : '0'}"
+    >
+      <span class="admin-switch-track"><span class="admin-switch-thumb"></span></span>
+      <span class="admin-switch-text">${stateText}</span>
+    </button>
+  `
+}
+
+function cronResultMarkup(row: Row) {
+  if (!hasValidDate(get(row, 'LastExecutedAt'))) {
+    return '<span class="admin-badge">未执行</span>'
+  }
+  return toBool(get(row, 'LastResult'))
+    ? '<span class="admin-badge is-green">成功</span>'
+    : '<span class="admin-badge is-red">失败</span>'
+}
+
 function cronServersMarkup(row: Row) {
   const cover = Number(get(row, 'Cover'))
   if (cover === 2) return badge('触发服务器')
@@ -1834,7 +1904,9 @@ function serverLabel(id: string | number) {
 
 function taskLabel(id: string | number) {
   const found = (entityRows.get('cron') || []).find((row) => value(row, 'ID') === String(id))
-  return found ? `#${id} ${value(found, 'Name') || '任务'}` : `#${id}`
+  if (!found) return `#${id}`
+  const suffix = cronEnabled(found) ? '' : ' (已关闭)'
+  return `#${id} ${value(found, 'Name') || '任务'}${suffix}`
 }
 
 function copyChip(label: string, text: string) {
@@ -2432,9 +2504,16 @@ function toBool(input: unknown) {
   return text === 'true' || text === '1' || text === 'on'
 }
 
+function hasValidDate(input: unknown) {
+  const text = String(input || '').trim()
+  if (!text || text.startsWith('0001-01-01')) return false
+  const date = new Date(text)
+  return Number.isFinite(date.getTime()) && date.getFullYear() >= 2000
+}
+
 function formatDate(input: unknown) {
+  if (!hasValidDate(input)) return '-'
   const date = new Date(String(input || ''))
-  if (!Number.isFinite(date.getTime()) || date.getFullYear() < 2000) return '-'
   const pad = (number: number) => String(number).padStart(2, '0')
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }

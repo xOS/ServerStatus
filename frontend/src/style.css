@@ -2505,6 +2505,82 @@ i.fl-tux {
   color: #d32f2f;
 }
 
+.admin-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 3px;
+  border: 1px solid rgba(34, 36, 38, 0.13);
+  border-radius: 999px;
+  background: rgba(34, 36, 38, 0.05);
+  color: rgba(0, 0, 0, 0.56);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.admin-switch:hover:not(:disabled) {
+  border-color: rgba(34, 36, 38, 0.24);
+  background: rgba(34, 36, 38, 0.09);
+}
+
+.admin-switch.is-checked {
+  border-color: rgba(0, 201, 81, 0.34);
+  background: rgba(0, 201, 81, 0.12);
+  color: #2e7d32;
+}
+
+.admin-switch.is-checked:hover:not(:disabled) {
+  border-color: rgba(0, 201, 81, 0.5);
+  background: rgba(0, 201, 81, 0.18);
+}
+
+.admin-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(3, 169, 244, 0.18);
+}
+
+.admin-switch:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.admin-switch-track {
+  position: relative;
+  display: inline-block;
+  width: 28px;
+  height: 16px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: rgba(34, 36, 38, 0.24);
+  transition: background-color 0.18s ease;
+}
+
+.admin-switch.is-checked .admin-switch-track {
+  background: var(--green);
+}
+
+.admin-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
+  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.admin-switch.is-checked .admin-switch-thumb {
+  transform: translateX(12px);
+}
+
 .admin-muted {
   margin-left: 4px;
   color: rgba(0, 0, 0, 0.42);

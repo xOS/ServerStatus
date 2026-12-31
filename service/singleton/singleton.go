@@ -172,6 +172,13 @@ func LoadSingleton() {
 				}
 			}
 
+			// 检查计划任务 enable 字段是否存在，如果不存在则添加
+			if !DB.Migrator().HasColumn(&model.Cron{}, "enable") {
+				if err := DB.Migrator().AddColumn(&model.Cron{}, "enable"); err != nil {
+					log.Println("添加crons.enable字段失败:", err)
+				}
+			}
+
 			// 检查是否需要从last_reported_host表迁移数据到servers表
 			var hasLegacyTable bool
 			if err := DB.Raw("SELECT 1 FROM sqlite_master WHERE type='table' AND name='last_reported_host'").Scan(&hasLegacyTable).Error; err == nil && hasLegacyTable {

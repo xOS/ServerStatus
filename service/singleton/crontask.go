@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/robfig/cron/v3"
 	"github.com/xos/serverstatus/db"
@@ -13,10 +14,17 @@ import (
 )
 
 var (
-	Cron     *cron.Cron
-	Crons    map[uint64]*model.Cron // [CrondID] -> *model.Cron
-	CronLock sync.RWMutex
+	Cron               *cron.Cron
+	Crons              map[uint64]*model.Cron // [CrondID] -> *model.Cron
+	CronLock           sync.RWMutex
+	cronScheduleParser = cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 )
+
+// ValidateCronScheduler 校验含秒位的 6 段 Cron 表达式，不向调度器注入空任务
+func ValidateCronScheduler(spec string) error {
+	_, err := cronScheduleParser.Parse(spec)
+	return err
+}
 
 func InitCronTask() {
 	Cron = cron.New(cron.WithSeconds(), cron.WithLocation(Loc))
@@ -101,21 +109,24 @@ func loadCronTasks() {
 	var notificationTagList []string
 	notificationMsgMap := make(map[string]*bytes.Buffer)
 	for i := 0; i < len(crons); i++ {
-		// 触发任务类型无需注册
-		if crons[i].TaskType == model.CronTypeTriggerTask {
-			Crons[crons[i].ID] = &crons[i]
-			continue
-		}
+		crons[i].EnsureEnableDefault()
 		// 旧版本计划任务可能不存在通知组 为其添加默认通知组
 		if crons[i].NotificationTag == "" {
 			crons[i].NotificationTag = "default"
-			DB.Save(crons[i])
+			DB.Save(&crons[i])
+		}
+		// 触发任务类型或已停用的任务无需注册到定时调度器
+		if crons[i].TaskType == model.CronTypeTriggerTask || !crons[i].Enabled() {
+			crons[i].CronJobID = 0
+			Crons[crons[i].ID] = &crons[i]
+			continue
 		}
 		// 注册计划任务
 		crons[i].CronJobID, taskErr = Cron.AddFunc(crons[i].Scheduler, CronTrigger(crons[i]))
 		if taskErr == nil {
 			Crons[crons[i].ID] = &crons[i]
 		} else {
+			Crons[crons[i].ID] = &crons[i]
 			// 当前通知组首次出现 将其加入通知组列表并初始化通知组消息缓存
 			if _, ok := notificationMsgMap[crons[i].NotificationTag]; !ok {
 				notificationTagList = append(notificationTagList, crons[i].NotificationTag)
@@ -157,12 +168,7 @@ func loadCronTasksFromBadgerDB() {
 	notificationMsgMap := make(map[string]*bytes.Buffer)
 
 	for i := 0; i < len(crons); i++ {
-		// 触发任务类型无需注册到cron调度器
-		if crons[i].TaskType == model.CronTypeTriggerTask {
-			Crons[crons[i].ID] = crons[i]
-			log.Printf("加载触发任务: %s (ID: %d)", crons[i].Name, crons[i].ID)
-			continue
-		}
+		crons[i].EnsureEnableDefault()
 
 		// 旧版本计划任务可能不存在通知组 为其添加默认通知组
 		if crons[i].NotificationTag == "" {
@@ -173,6 +179,22 @@ func loadCronTasksFromBadgerDB() {
 			}
 		}
 
+		// 触发任务类型无需注册到cron调度器
+		if crons[i].TaskType == model.CronTypeTriggerTask {
+			crons[i].CronJobID = 0
+			Crons[crons[i].ID] = crons[i]
+			log.Printf("加载触发任务: %s (ID: %d, 启用: %t)", crons[i].Name, crons[i].ID, crons[i].Enabled())
+			continue
+		}
+
+		// 已停用的定时任务只加载到内存列表，不注册到cron调度器
+		if !crons[i].Enabled() {
+			crons[i].CronJobID = 0
+			Crons[crons[i].ID] = crons[i]
+			log.Printf("定时任务处于停用状态，跳过调度注册: %s (ID: %d)", crons[i].Name, crons[i].ID)
+			continue
+		}
+
 		// 注册计划任务到cron调度器
 		crons[i].CronJobID, taskErr = Cron.AddFunc(crons[i].Scheduler, CronTrigger(*crons[i]))
 		if taskErr == nil {
@@ -180,6 +202,7 @@ func loadCronTasksFromBadgerDB() {
 			log.Printf("成功注册定时任务: %s (ID: %d, 调度: %s, 推送成功通知: %t)",
 				crons[i].Name, crons[i].ID, crons[i].Scheduler, crons[i].PushSuccessful)
 		} else {
+			Crons[crons[i].ID] = crons[i]
 			log.Printf("注册定时任务失败: %s (ID: %d), 错误: %v", crons[i].Name, crons[i].ID, taskErr)
 			// 当前通知组首次出现 将其加入通知组列表并初始化通知组消息缓存
 			if _, ok := notificationMsgMap[crons[i].NotificationTag]; !ok {
@@ -199,15 +222,56 @@ func loadCronTasksFromBadgerDB() {
 
 }
 
+// RecordCronExecutionResult 线程安全地更新计划任务的最近执行时间和执行结果（同步内存与数据库）
+func RecordCronExecutionResult(cronID uint64, executedAt time.Time, successful bool) {
+	if executedAt.IsZero() {
+		executedAt = time.Now()
+	}
+
+	CronLock.Lock()
+	cr := Crons[cronID]
+	var snapshot model.Cron
+	if cr != nil {
+		cr.LastExecutedAt = executedAt
+		cr.LastResult = successful
+		cr.EnsureEnableDefault()
+		snapshot = *cr
+	}
+	CronLock.Unlock()
+
+	if cr == nil {
+		return
+	}
+
+	if Conf != nil && Conf.DatabaseType == "badger" {
+		if db.DB != nil {
+			cronOps := db.NewCronOps(db.DB)
+			if err := cronOps.SaveCron(&snapshot); err != nil {
+				log.Printf("BadgerDB更新任务执行结果失败: %v", err)
+			} else {
+				log.Printf("任务 %s 执行完成，执行时间: %s, 结果: %t", snapshot.Name, snapshot.LastExecutedAt.Format("2006-01-02 15:04:05"), successful)
+			}
+		}
+	} else if DB != nil {
+		// 使用 map 更新避免 GORM 忽略 LastResult=false 零值
+		if err := DB.Model(&model.Cron{}).Where("id = ?", cronID).Updates(map[string]interface{}{
+			"last_executed_at": executedAt,
+			"last_result":      successful,
+		}).Error; err != nil {
+			log.Printf("SQLite更新任务执行结果失败: %v", err)
+		}
+	}
+}
+
 func ManualTrigger(c model.Cron) {
-	CronTrigger(c)()
+	cronTrigger(c, true)()
 }
 
 func SendTriggerTasks(taskIDs []uint64, triggerServer uint64) {
 	CronLock.RLock()
 	var cronLists []*model.Cron
 	for _, taskID := range taskIDs {
-		if c, ok := Crons[taskID]; ok {
+		if c, ok := Crons[taskID]; ok && c != nil && c.Enabled() {
 			cronLists = append(cronLists, c)
 		}
 	}
@@ -234,20 +298,36 @@ func SendTriggerTasks(taskIDs []uint64, triggerServer uint64) {
 }
 
 func CronTrigger(cr model.Cron, triggerServer ...uint64) func() {
+	return cronTrigger(cr, false, triggerServer...)
+}
+
+func cronTrigger(cr model.Cron, allowDisabled bool, triggerServer ...uint64) func() {
 	taskID := cr.ID // 只保存任务ID，不保存整个任务对象
 	return func() {
 		// 动态获取最新的任务对象，而不是使用闭包捕获的旧对象
 		CronLock.RLock()
 		currentCr := Crons[taskID]
+		var crSnapshot model.Cron
+		if currentCr != nil {
+			crSnapshot = *currentCr
+		}
 		CronLock.RUnlock()
 
 		if currentCr == nil {
-			log.Printf("警告：找不到任务ID=%d的配置，跳过执行", taskID)
+			if allowDisabled && cr.ID != 0 {
+				crSnapshot = cr
+			} else {
+				log.Printf("警告：找不到任务ID=%d的配置，跳过执行", taskID)
+				return
+			}
+		}
+
+		if !allowDisabled && !crSnapshot.Enabled() {
 			return
 		}
 
 		// 使用最新的任务对象
-		cr = *currentCr
+		cr = crSnapshot
 
 		crIgnoreMap := make(map[uint64]bool)
 		for j := 0; j < len(cr.Servers); j++ {
@@ -257,16 +337,22 @@ func CronTrigger(cr model.Cron, triggerServer ...uint64) func() {
 			if len(triggerServer) == 0 {
 				return
 			}
+			dispatched := false
+			failedOffline := false
 			ServerLock.RLock()
-			defer ServerLock.RUnlock()
-			if s, ok := ServerList[triggerServer[0]]; ok {
+			if s, ok := ServerList[triggerServer[0]]; ok && s != nil {
 				if s.TaskStream != nil {
-					s.TaskStream.Send(&pb.Task{
+					if sendErr := s.TaskStream.Send(&pb.Task{
 						Id:   cr.ID,
 						Data: cr.Command,
 						Type: model.TaskTypeCommand,
-					})
+					}); sendErr == nil {
+						dispatched = true
+					} else {
+						failedOffline = true
+					}
 				} else {
+					failedOffline = true
 					// 保存当前服务器状态信息 - 手动复制避免并发安全问题
 					curServer := model.Server{
 						Common: model.Common{
@@ -283,12 +369,20 @@ func CronTrigger(cr model.Cron, triggerServer ...uint64) func() {
 					SafeSendNotification(cr.NotificationTag, fmt.Sprintf("[任务失败] %s，服务器 %s 离线，无法执行。", cr.Name, s.Name), nil, &curServer)
 				}
 			}
+			ServerLock.RUnlock()
+			if !dispatched && failedOffline {
+				RecordCronExecutionResult(cr.ID, time.Now(), false)
+			}
 			return
 		}
 
+		dispatchedCount := 0
+		offlineCount := 0
 		ServerLock.RLock()
-		defer ServerLock.RUnlock()
 		for _, s := range ServerList {
+			if s == nil {
+				continue
+			}
 			if cr.Cover == model.CronCoverAll && crIgnoreMap[s.ID] {
 				continue
 			}
@@ -296,12 +390,17 @@ func CronTrigger(cr model.Cron, triggerServer ...uint64) func() {
 				continue
 			}
 			if s.TaskStream != nil {
-				s.TaskStream.Send(&pb.Task{
+				if sendErr := s.TaskStream.Send(&pb.Task{
 					Id:   cr.ID,
 					Data: cr.Command,
 					Type: model.TaskTypeCommand,
-				})
+				}); sendErr == nil {
+					dispatchedCount++
+				} else {
+					offlineCount++
+				}
 			} else {
+				offlineCount++
 				// 保存当前服务器状态信息 - 手动复制避免并发安全问题
 				curServer := model.Server{
 					Common: model.Common{
@@ -317,6 +416,12 @@ func CronTrigger(cr model.Cron, triggerServer ...uint64) func() {
 				}
 				SafeSendNotification(cr.NotificationTag, fmt.Sprintf("[任务失败] %s，服务器 %s 离线，无法执行。", cr.Name, s.Name), nil, &curServer)
 			}
+		}
+		ServerLock.RUnlock()
+
+		// 当所有目标服务器均离线或发送失败导致无任何探针能回报结果时，立即记录本次执行结果为失败
+		if dispatchedCount == 0 && offlineCount > 0 {
+			RecordCronExecutionResult(cr.ID, time.Now(), false)
 		}
 	}
 }

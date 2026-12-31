@@ -137,13 +137,18 @@ func (s *ServerHandler) ReportTask(c context.Context, r *pb.TaskResult) (*pb.Rec
 	if r.GetType() == model.TaskTypeCommand {
 		// 处理上报的计划任务
 		singleton.CronLock.RLock()
-		defer singleton.CronLock.RUnlock()
-		cr := singleton.Crons[r.GetId()]
-		if cr != nil {
+		var crCopy *model.Cron
+		if cr := singleton.Crons[r.GetId()]; cr != nil {
+			copied := *cr
+			crCopy = &copied
+		}
+		singleton.CronLock.RUnlock()
+
+		if crCopy != nil {
 			singleton.ServerLock.RLock()
-			defer singleton.ServerLock.RUnlock()
 			// 保存当前服务器状态信息
 			curServer := model.Server{}
+			serverName := fmt.Sprintf("ID:%d", clientID)
 			if server := singleton.ServerList[clientID]; server != nil {
 				// 手动复制关键字段，避免并发安全问题
 				curServer.ID = server.ID
@@ -153,53 +158,37 @@ func (s *ServerHandler) ReportTask(c context.Context, r *pb.TaskResult) (*pb.Rec
 				curServer.PublicNote = server.PublicNote
 				curServer.IsOnline = server.IsOnline
 				curServer.LastActive = server.LastActive
+				if server.Name != "" {
+					serverName = server.Name
+				}
 			}
+			singleton.ServerLock.RUnlock()
 
 			// 计算执行时间
 			startTime := time.Now().Add(time.Second * -1 * time.Duration(r.GetDelay()))
 			endTime := time.Now()
 
-			if cr.PushSuccessful && r.GetSuccessful() {
+			if crCopy.PushSuccessful && r.GetSuccessful() {
 				message := fmt.Sprintf("[%s]\n任务名称: %s\n执行设备: %s (ID:%d)\n开始时间: %s\n结束时间: %s\n执行结果: 成功",
 					"任务执行成功",
-					cr.Name,
-					singleton.ServerList[clientID].Name, clientID,
+					crCopy.Name,
+					serverName, clientID,
 					startTime.Format("2006-01-02 15:04:05"),
 					endTime.Format("2006-01-02 15:04:05"))
 
-				singleton.SafeSendNotification(cr.NotificationTag, message, nil, &curServer)
+				singleton.SafeSendNotification(crCopy.NotificationTag, message, nil, &curServer)
 			}
 			if !r.GetSuccessful() {
 				message := fmt.Sprintf("[%s]\n任务名称: %s\n执行设备: %s (ID:%d)\n开始时间: %s\n结束时间: %s\n执行结果: 失败\n错误详情:\n%s",
 					"任务执行失败",
-					cr.Name,
-					singleton.ServerList[clientID].Name, clientID,
+					crCopy.Name,
+					serverName, clientID,
 					startTime.Format("2006-01-02 15:04:05"),
 					endTime.Format("2006-01-02 15:04:05"),
 					r.GetData())
-				singleton.SendNotification(cr.NotificationTag, message, nil, &curServer)
+				singleton.SendNotification(crCopy.NotificationTag, message, nil, &curServer)
 			}
-			// 根据数据库类型选择不同的更新方式
-			if singleton.Conf.DatabaseType == "badger" {
-				// 使用BadgerDB更新任务执行时间
-				if db.DB != nil {
-					cronOps := db.NewCronOps(db.DB)
-					cr.LastExecutedAt = time.Now().Add(time.Second * -1 * time.Duration(r.GetDelay()))
-					cr.LastResult = r.GetSuccessful()
-					err := cronOps.SaveCron(cr)
-					if err != nil {
-						log.Printf("BadgerDB更新任务执行时间失败: %v", err)
-					} else {
-						log.Printf("任务 %s 执行完成，结束时间: %s", cr.Name, cr.LastExecutedAt.Format("2006-01-02 15:04:05"))
-					}
-				}
-			} else if singleton.DB != nil {
-				// 使用SQLite更新任务执行时间
-				singleton.DB.Model(cr).Updates(model.Cron{
-					LastExecutedAt: time.Now().Add(time.Second * -1 * time.Duration(r.GetDelay())),
-					LastResult:     r.GetSuccessful(),
-				})
-			}
+			singleton.RecordCronExecutionResult(crCopy.ID, startTime, r.GetSuccessful())
 		}
 	} else if model.IsServiceSentinelNeeded(r.GetType()) {
 		singleton.ServiceSentinelShared.Dispatch(singleton.ReportData{

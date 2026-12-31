@@ -22,7 +22,8 @@ const (
 type Cron struct {
 	Common
 	Name            string
-	TaskType        uint8  `gorm:"default:0"` // 0:计划任务 1:触发任务
+	TaskType        uint8  `gorm:"default:0"`    // 0:计划任务 1:触发任务
+	Enable          *bool  `gorm:"default:true"` // 是否启用任务，nil视为启用（兼容历史数据）
 	Scheduler       string //分钟 小时 天 月 星期
 	Command         string
 	Servers         []uint64  `gorm:"-"`
@@ -36,7 +37,26 @@ type Cron struct {
 	ServersRaw string
 }
 
+func (c *Cron) Enabled() bool {
+	if c == nil {
+		return false
+	}
+	return c.Enable == nil || *c.Enable
+}
+
+func (c *Cron) EnsureEnableDefault() {
+	if c != nil && c.Enable == nil {
+		enabled := true
+		c.Enable = &enabled
+	}
+}
+
+func (c *Cron) HasExecuted() bool {
+	return c != nil && !c.LastExecutedAt.IsZero() && c.LastExecutedAt.Year() >= 2000
+}
+
 func (c *Cron) AfterFind(tx *gorm.DB) error {
+	c.EnsureEnableDefault()
 	if c.ServersRaw == "" {
 		c.ServersRaw = "[]"
 		c.Servers = []uint64{}
@@ -77,5 +97,9 @@ func (c Cron) MarshalForDashboard() template.JS {
 	if c.PushSuccessful {
 		pushSuccessful = "true"
 	}
-	return template.JS(fmt.Sprintf(`{"ID":"%d","Name":%s,"TaskType":%d,"Scheduler":%s,"Command":%s,"NotificationTag":%s,"PushSuccessful":%s,"Cover":%d,"ServersRaw":%s}`, c.ID, name, c.TaskType, scheduler, command, notificationTag, pushSuccessful, c.Cover, serversRaw))
+	enable := "false"
+	if c.Enabled() {
+		enable = "true"
+	}
+	return template.JS(fmt.Sprintf(`{"ID":"%d","Name":%s,"TaskType":%d,"Enable":%s,"Scheduler":%s,"Command":%s,"NotificationTag":%s,"PushSuccessful":%s,"Cover":%d,"ServersRaw":%s}`, c.ID, name, c.TaskType, enable, scheduler, command, notificationTag, pushSuccessful, c.Cover, serversRaw))
 }

@@ -443,6 +443,35 @@ func (b *BadgerDB) FindModel(id uint64, modelType string, result interface{}) er
 
 		// 反序列化到结果
 		return utils.Json.Unmarshal(ruleJSON, result)
+	case "cron":
+		var cronData map[string]interface{}
+		if err := utils.Json.Unmarshal(data, &cronData); err != nil {
+			return err
+		}
+
+		convertDbFieldTypes(&cronData, data)
+
+		cronJSON, err := utils.Json.Marshal(cronData)
+		if err != nil {
+			return err
+		}
+
+		if err := utils.Json.Unmarshal(cronJSON, result); err != nil {
+			return err
+		}
+
+		if cr, ok := result.(*model.Cron); ok && cr != nil {
+			cr.EnsureEnableDefault()
+			if cr.ServersRaw == "" {
+				cr.ServersRaw = "[]"
+				cr.Servers = []uint64{}
+			} else if err := utils.Json.Unmarshal([]byte(cr.ServersRaw), &cr.Servers); err != nil {
+				log.Printf("解析计划任务 %d 的 ServersRaw 失败: %v", cr.ID, err)
+				cr.Servers = []uint64{}
+				cr.ServersRaw = "[]"
+			}
+		}
+		return nil
 	default:
 		// 其他类型的记录，也需要进行字段类型转换
 		var dataMap map[string]interface{}
@@ -1030,6 +1059,7 @@ func (b *BadgerDB) FindAll(prefix string, result interface{}) error {
 		if cronSlice, ok := result.(*[]*model.Cron); ok {
 			for _, cron := range *cronSlice {
 				if cron != nil {
+					cron.EnsureEnableDefault()
 					// 解析 ServersRaw 到 Servers 字段
 					if cron.ServersRaw == "" {
 						cron.ServersRaw = "[]"
@@ -1175,10 +1205,10 @@ func convertDbFieldTypes(data *map[string]interface{}, rawJSON []byte) {
 	timeFields := []string{
 		"created_at", "updated_at", "deleted_at",
 		"last_active", "last_online", "last_flow_save_time",
-		"last_db_update_time", "last_seen", "last_ping",
+		"last_db_update_time", "last_seen", "last_ping", "last_executed_at",
 		"CreatedAt", "UpdatedAt", "DeletedAt",
 		"LastActive", "LastOnline", "LastFlowSaveTime",
-		"LastDBUpdateTime", "LastSeen", "LastPing",
+		"LastDBUpdateTime", "LastSeen", "LastPing", "LastExecutedAt",
 		"token_expired", "TokenExpired",
 	}
 	for _, field := range timeFields {
@@ -1228,8 +1258,9 @@ func convertDbFieldTypes(data *map[string]interface{}, rawJSON []byte) {
 		"latency_notify", "LatencyNotify",
 		// User fields
 		"hireable", "Hireable", "super_admin", "SuperAdmin",
-		// AlertRule fields
+		// AlertRule & Cron fields
 		"enable", "Enable", "enabled", "Enabled",
+		"push_successful", "PushSuccessful", "last_result", "LastResult",
 	}
 	for _, field := range boolFields {
 		if val, ok := d[field]; ok {
@@ -1282,6 +1313,23 @@ func convertDbFieldTypes(data *map[string]interface{}, rawJSON []byte) {
 	}
 	if recoverTriggerTasksRaw, ok := d["recover_trigger_tasks_raw"]; ok {
 		d["RecoverTriggerTasksRaw"] = recoverTriggerTasksRaw
+	}
+
+	// 处理计划任务的字段映射（兼容 SQLite 迁移的 snake_case 字段）
+	cronFieldMap := map[string]string{
+		"servers_raw":      "ServersRaw",
+		"notification_tag": "NotificationTag",
+		"push_successful":  "PushSuccessful",
+		"last_executed_at": "LastExecutedAt",
+		"last_result":      "LastResult",
+		"task_type":        "TaskType",
+	}
+	for snakeKey, camelKey := range cronFieldMap {
+		if _, hasCamel := d[camelKey]; !hasCamel {
+			if val, ok := d[snakeKey]; ok {
+				d[camelKey] = val
+			}
+		}
 	}
 }
 

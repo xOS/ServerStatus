@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,6 +59,7 @@ func (ma *memberAPI) serve() {
 	mr.POST("/monitor", ma.addOrEditMonitor)
 	mr.POST("/traffic", ma.addOrEditAlertRule)
 	mr.POST("/cron", ma.addOrEditCron)
+	mr.POST("/cron/:id/toggle", ma.toggleCron)
 	mr.POST("/cron/:id/manual", ma.manualTrigger)
 	mr.POST("/force-update", ma.forceUpdate)
 	mr.POST("/batch-update-server-group", ma.batchUpdateServerGroup)
@@ -421,8 +423,8 @@ func (ma *memberAPI) delete(c *gin.Context) {
 			err = errors.New("数据库未初始化")
 		}
 		if err == nil {
-			singleton.CronLock.RLock()
-			defer singleton.CronLock.RUnlock()
+			singleton.CronLock.Lock()
+			defer singleton.CronLock.Unlock()
 			cr := singleton.Crons[id]
 			if cr != nil && cr.CronJobID != 0 {
 				singleton.Cron.Remove(cr.CronJobID)
@@ -1000,6 +1002,80 @@ type cronForm struct {
 	Cover           uint8
 	PushSuccessful  string
 	NotificationTag string
+	Enable          string
+}
+
+type cronJSONPayload struct {
+	ID              uint64      `json:"ID"`
+	TaskType        uint8       `json:"TaskType"`
+	Name            string      `json:"Name"`
+	Scheduler       string      `json:"Scheduler"`
+	Command         string      `json:"Command"`
+	ServersRaw      string      `json:"ServersRaw"`
+	Cover           uint8       `json:"Cover"`
+	PushSuccessful  interface{} `json:"PushSuccessful"`
+	NotificationTag string      `json:"NotificationTag"`
+	Enable          interface{} `json:"Enable"`
+}
+
+func parseFlexibleBool(val interface{}, fallback bool) bool {
+	if val == nil {
+		return fallback
+	}
+	switch v := val.(type) {
+	case bool:
+		return v
+	case float64:
+		return v != 0
+	case int:
+		return v != 0
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(v))
+		return lower == "on" || lower == "true" || lower == "1"
+	default:
+		return fallback
+	}
+}
+
+func findExistingCron(id uint64) *model.Cron {
+	if id == 0 {
+		return nil
+	}
+	singleton.CronLock.RLock()
+	if memCron := singleton.Crons[id]; memCron != nil {
+		copied := *memCron
+		singleton.CronLock.RUnlock()
+		return &copied
+	}
+	singleton.CronLock.RUnlock()
+
+	var dbCron model.Cron
+	if singleton.Conf != nil && singleton.Conf.DatabaseType == "badger" {
+		if db.DB != nil && db.DB.FindModel(id, "cron", &dbCron) == nil {
+			return &dbCron
+		}
+	} else if singleton.DB != nil {
+		if singleton.DB.First(&dbCron, "id = ?", id).Error == nil {
+			return &dbCron
+		}
+	}
+	return nil
+}
+
+func normalizeAndValidateCronScheduler(scheduler string) (string, error) {
+	normalized := strings.TrimSpace(scheduler)
+	if normalized == "" {
+		return "", errors.New("计划任务Cron表达式不能为空")
+	}
+	if strings.Contains(normalized, "?") {
+		log.Printf("检测到不支持的cron表达式格式: %s，尝试修复", normalized)
+		normalized = strings.ReplaceAll(normalized, "?", "*")
+		log.Printf("修复后的cron表达式: %s", normalized)
+	}
+	if err := singleton.ValidateCronScheduler(normalized); err != nil {
+		return normalized, fmt.Errorf("无效的cron表达式 '%s': %v", normalized, err)
+	}
+	return normalized, nil
 }
 
 func (ma *memberAPI) addOrEditCron(c *gin.Context) {
@@ -1008,19 +1084,75 @@ func (ma *memberAPI) addOrEditCron(c *gin.Context) {
 	// 兼容 JSON 与 x-www-form-urlencoded 提交
 	ct := c.GetHeader("Content-Type")
 	var err error
-	if strings.HasPrefix(ct, "application/json") {
-		err = c.ShouldBindJSON(&cf)
+	isJSON := strings.HasPrefix(ct, "application/json")
+	var jsonEnableProvided bool
+	var jsonEnableValue bool
+	var jsonPushValue bool
+
+	if isJSON {
+		var jp cronJSONPayload
+		err = c.ShouldBindJSON(&jp)
+		if err == nil {
+			cf.ID = jp.ID
+			cf.TaskType = jp.TaskType
+			cf.Name = jp.Name
+			cf.Scheduler = jp.Scheduler
+			cf.Command = jp.Command
+			cf.ServersRaw = jp.ServersRaw
+			cf.Cover = jp.Cover
+			cf.NotificationTag = jp.NotificationTag
+			jsonPushValue = parseFlexibleBool(jp.PushSuccessful, false)
+			if jp.Enable != nil {
+				jsonEnableProvided = true
+				jsonEnableValue = parseFlexibleBool(jp.Enable, true)
+			}
+		}
 	} else {
 		err = c.ShouldBind(&cf)
 	}
+
 	if err == nil {
+		existing := findExistingCron(cf.ID)
+		if existing != nil {
+			// 编辑任务时保留历史创建时间与最近一次执行时间/执行结果，避免被空结构覆盖清零
+			cr.CreatedAt = existing.CreatedAt
+			cr.LastExecutedAt = existing.LastExecutedAt
+			cr.LastResult = existing.LastResult
+		}
+
 		cr.TaskType = cf.TaskType
 		cr.Name = cf.Name
 		cr.Scheduler = cf.Scheduler
 		cr.Command = cf.Command
 		cr.ServersRaw = cf.ServersRaw
-		// 兼容多种布尔表示：表单“on”、JSON "true"/"1"
-		cr.PushSuccessful = cf.PushSuccessful == "on" || cf.PushSuccessful == "true" || cf.PushSuccessful == "1"
+		if isJSON {
+			cr.PushSuccessful = jsonPushValue
+		} else {
+			// 兼容多种布尔表示：表单“on”、JSON "true"/"1"
+			cr.PushSuccessful = cf.PushSuccessful == "on" || cf.PushSuccessful == "true" || cf.PushSuccessful == "1"
+		}
+
+		defaultEnable := true
+		if existing != nil {
+			defaultEnable = existing.Enabled()
+		}
+		var enabledVal bool
+		if isJSON {
+			if jsonEnableProvided {
+				enabledVal = jsonEnableValue
+			} else {
+				enabledVal = defaultEnable
+			}
+		} else {
+			if rawEnable, hasEnable := c.GetPostForm("Enable"); hasEnable {
+				lower := strings.ToLower(strings.TrimSpace(rawEnable))
+				enabledVal = lower == "on" || lower == "true" || lower == "1"
+			} else {
+				enabledVal = defaultEnable
+			}
+		}
+		cr.Enable = &enabledVal
+
 		cr.NotificationTag = cf.NotificationTag
 		cr.ID = cf.ID
 		cr.Cover = cf.Cover
@@ -1040,25 +1172,14 @@ func (ma *memberAPI) addOrEditCron(c *gin.Context) {
 			err = nil
 		}
 
-		// 验证和修复cron表达式
-		if cr.TaskType == model.CronTypeCronTask && cr.Scheduler != "" {
-			// 检查是否包含不支持的 ? 符号
-			if strings.Contains(cr.Scheduler, "?") {
-				log.Printf("检测到不支持的cron表达式格式: %s，尝试修复", cr.Scheduler)
-				// 将 ? 替换为 *
-				cr.Scheduler = strings.ReplaceAll(cr.Scheduler, "?", "*")
-				log.Printf("修复后的cron表达式: %s", cr.Scheduler)
-			}
-
-			// 验证表达式是否有效
-			if _, testErr := singleton.Cron.AddFunc(cr.Scheduler, func() {}); testErr != nil {
-				err = fmt.Errorf("无效的cron表达式 '%s': %v", cr.Scheduler, testErr)
-			}
+		// 验证和修复cron表达式（计划任务在启用或填写了表达式时校验合法性）
+		if cr.TaskType == model.CronTypeCronTask && (cr.Enabled() || strings.TrimSpace(cr.Scheduler) != "") {
+			cr.Scheduler, err = normalizeAndValidateCronScheduler(cr.Scheduler)
 		}
 	}
 
 	// 计划任务类型不得使用触发服务器执行方式
-	if cr.TaskType == model.CronTypeCronTask && cr.Cover == model.CronCoverAlertTrigger {
+	if err == nil && cr.TaskType == model.CronTypeCronTask && cr.Cover == model.CronCoverAlertTrigger {
 		err = errors.New("计划任务类型不得使用触发服务器执行方式")
 		WriteJSON(c, http.StatusOK, model.Response{
 			Code:    http.StatusBadRequest,
@@ -1077,9 +1198,9 @@ func (ma *memberAPI) addOrEditCron(c *gin.Context) {
 			if cf.ID == 0 {
 				// 为新计划任务生成ID
 				if cr.ID == 0 {
-					nextID, err := db.GenerateNextID("cron")
-					if err != nil {
-						log.Printf("生成计划任务ID失败: %v", err)
+					nextID, genErr := db.GenerateNextID("cron")
+					if genErr != nil {
+						log.Printf("生成计划任务ID失败: %v", genErr)
 						cr.ID = 1 // 使用默认ID
 					} else {
 						cr.ID = nextID
@@ -1091,9 +1212,11 @@ func (ma *memberAPI) addOrEditCron(c *gin.Context) {
 			}
 		}
 		if err == nil {
-			// 对于计划任务类型，需要更新CronJob
-			if cf.TaskType == model.CronTypeCronTask {
+			// 仅对处于启用状态的计划任务注册CronJob
+			if cr.TaskType == model.CronTypeCronTask && cr.Enabled() {
 				cr.CronJobID, err = singleton.Cron.AddFunc(cr.Scheduler, singleton.CronTrigger(cr))
+			} else {
+				cr.CronJobID = 0
 			}
 		}
 	} else {
@@ -1114,9 +1237,11 @@ func (ma *memberAPI) addOrEditCron(c *gin.Context) {
 				}
 			}
 			if err == nil {
-				// 对于计划任务类型，需要更新CronJob
-				if cf.TaskType == model.CronTypeCronTask {
+				// 仅对处于启用状态的计划任务注册CronJob
+				if cr.TaskType == model.CronTypeCronTask && cr.Enabled() {
 					cr.CronJobID, err = singleton.Cron.AddFunc(cr.Scheduler, singleton.CronTrigger(cr))
+				} else {
+					cr.CronJobID = 0
 				}
 			}
 			if err == nil {
@@ -1146,6 +1271,113 @@ func (ma *memberAPI) addOrEditCron(c *gin.Context) {
 
 	WriteJSON(c, http.StatusOK, model.Response{
 		Code: http.StatusOK,
+	})
+}
+
+type cronToggleRequest struct {
+	Enable *bool `json:"enable"`
+}
+
+func (ma *memberAPI) toggleCron(c *gin.Context) {
+	cronID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || cronID == 0 {
+		WriteJSON(c, http.StatusOK, model.Response{
+			Code:    http.StatusBadRequest,
+			Message: "无效的任务ID",
+		})
+		return
+	}
+
+	existing := findExistingCron(cronID)
+	if existing == nil {
+		WriteJSON(c, http.StatusOK, model.Response{
+			Code:    http.StatusNotFound,
+			Message: "计划任务不存在",
+		})
+		return
+	}
+
+	nextEnable := !existing.Enabled()
+	ct := c.GetHeader("Content-Type")
+	if strings.HasPrefix(ct, "application/json") {
+		var req cronToggleRequest
+		if bindErr := c.ShouldBindJSON(&req); bindErr == nil && req.Enable != nil {
+			nextEnable = *req.Enable
+		}
+	} else if rawEnable, hasEnable := c.GetPostForm("enable"); hasEnable {
+		lower := strings.ToLower(strings.TrimSpace(rawEnable))
+		nextEnable = lower == "on" || lower == "true" || lower == "1"
+	}
+
+	cr := *existing
+	if nextEnable && cr.TaskType == model.CronTypeCronTask {
+		normalizedScheduler, schedErr := normalizeAndValidateCronScheduler(cr.Scheduler)
+		if schedErr != nil {
+			WriteJSON(c, http.StatusOK, model.Response{
+				Code:    http.StatusBadRequest,
+				Message: fmt.Sprintf("无法启用任务：%s", schedErr),
+			})
+			return
+		}
+		cr.Scheduler = normalizedScheduler
+	}
+	cr.Enable = &nextEnable
+
+	if singleton.Conf.DatabaseType == "badger" {
+		if db.DB == nil {
+			err = errors.New("数据库未初始化")
+		} else {
+			err = db.NewCronOps(db.DB).SaveCron(&cr)
+		}
+	} else if singleton.DB != nil {
+		err = singleton.DB.Model(&model.Cron{}).Where("id = ?", cr.ID).Updates(map[string]interface{}{
+			"enable":    nextEnable,
+			"scheduler": cr.Scheduler,
+		}).Error
+	} else {
+		err = errors.New("数据库未初始化")
+	}
+
+	if err != nil {
+		WriteJSON(c, http.StatusOK, model.Response{
+			Code:    http.StatusBadRequest,
+			Message: fmt.Sprintf("更新任务状态失败：%s", err),
+		})
+		return
+	}
+
+	singleton.CronLock.Lock()
+	crOld := singleton.Crons[cr.ID]
+	if crOld != nil {
+		if crOld.CronJobID != 0 {
+			singleton.Cron.Remove(crOld.CronJobID)
+		}
+		// 同步内存中可能刚刚产生的最新执行记录
+		if crOld.LastExecutedAt.After(cr.LastExecutedAt) {
+			cr.LastExecutedAt = crOld.LastExecutedAt
+			cr.LastResult = crOld.LastResult
+		}
+	}
+	if nextEnable && cr.TaskType == model.CronTypeCronTask {
+		jobID, addErr := singleton.Cron.AddFunc(cr.Scheduler, singleton.CronTrigger(cr))
+		if addErr != nil {
+			singleton.CronLock.Unlock()
+			WriteJSON(c, http.StatusOK, model.Response{
+				Code:    http.StatusBadRequest,
+				Message: fmt.Sprintf("注册定时调度失败：%s", addErr),
+			})
+			return
+		}
+		cr.CronJobID = jobID
+	} else {
+		cr.CronJobID = 0
+	}
+	singleton.Crons[cr.ID] = &cr
+	singleton.CronLock.Unlock()
+
+	WriteJSON(c, http.StatusOK, model.Response{
+		Code:   http.StatusOK,
+		Result: cr,
 	})
 }
 
@@ -2167,7 +2399,7 @@ func (ma *memberAPI) getMonitorList(c *gin.Context) {
 }
 
 func (ma *memberAPI) getCronList(c *gin.Context) {
-	var crons []model.Cron
+	crons := make([]model.Cron, 0)
 	if singleton.Conf.DatabaseType == "badger" {
 		if db.DB != nil {
 			cronOps := db.NewCronOps(db.DB)
@@ -2178,9 +2410,26 @@ func (ma *memberAPI) getCronList(c *gin.Context) {
 				}
 			}
 		}
-	} else {
+	} else if singleton.DB != nil {
 		singleton.DB.Find(&crons)
 	}
+
+	singleton.CronLock.RLock()
+	for i := range crons {
+		crons[i].EnsureEnableDefault()
+		if memCron := singleton.Crons[crons[i].ID]; memCron != nil {
+			if memCron.LastExecutedAt.After(crons[i].LastExecutedAt) {
+				crons[i].LastExecutedAt = memCron.LastExecutedAt
+				crons[i].LastResult = memCron.LastResult
+			}
+		}
+	}
+	singleton.CronLock.RUnlock()
+
+	sort.Slice(crons, func(i, j int) bool {
+		return crons[i].ID < crons[j].ID
+	})
+
 	WriteJSON(c, http.StatusOK, crons)
 }
 
